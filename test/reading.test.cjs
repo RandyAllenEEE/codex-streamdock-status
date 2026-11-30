@@ -5,6 +5,7 @@ const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const { tmpdir } = require('node:os');
+const { EventEmitter } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createPlanReader, inspectPlanTail, readPlanTail, TAIL_BYTES } = require('../src/plan.cjs');
 const { extractUnreadState, readUnreadState, watchDesktopUnread } = require('../src/desktop-unread.cjs');
@@ -209,4 +210,69 @@ test('same-window read changes clear only the opened chat and stop the file watc
   await until(() => monitor.view().unviewed === 0);
   assert.deepEqual(linesFor(monitor.view()), ['2']);
   assert.equal(stopped, 1);
+});
+test('completions absent from the desktop unread list clear without a file change', async t => {
+  const monitor = new SessionMonitor();
+  let reads = 0;
+  let closed = 0;
+  const dock = createDockController(() => true, {
+    monitor, draw: () => Buffer.from('image'),
+    watchUnread(completions, acknowledge) {
+      return watchDesktopUnread(completions, acknowledge, {
+        interval: 5, settleMs: 65,
+        read() {
+          reads += 1;
+          return { account: { host: [] } };
+        },
+        watch() {
+          const watcher = new EventEmitter();
+          watcher.close = () => { closed += 1; };
+          return watcher;
+        },
+      });
+    },
+  });
+  t.after(() => dock.close());
+  let now = Date.now();
+  const send = (kind, sessionId) => dock.event({ kind, sessionId, turnId: 'turn', at: ++now });
+  dock.action({ action: ACTION, context: 'key', event: 'willAppear' });
+  send('start', 'running');
+  for (const id of ['first', 'second', 'third']) {
+    send('modelCompleted', id);
+    send('stop', id);
+  }
+  assert.deepEqual(linesFor(monitor.view()), ['3/1']);
+  await until(() => monitor.view().unviewed === 0);
+  assert.deepEqual(linesFor(monitor.view()), ['1']);
+  assert.equal(monitor.view().state, 'running');
+  assert.equal(reads, 2);
+  assert.equal(closed, 1);
+});
+
+test('a late unread marker remains actionable after the confirmation read', async t => {
+  const entry = { sessionId: 'late' };
+  const pending = new Map([['late', entry]]);
+  let reads = 0;
+  let hasUnread = false;
+  const watcher = new EventEmitter();
+  watcher.close = () => {};
+  const unread = watchDesktopUnread(() => pending, acknowledged => {
+    assert.deepEqual(acknowledged, [entry]);
+    pending.delete('late');
+  }, {
+    interval: 5, settleMs: 65, watch: () => watcher,
+    read() {
+      reads += 1;
+      return { account: { host: hasUnread ? ['late'] : [] } };
+    },
+  });
+  t.after(() => unread.stop());
+  await until(() => reads === 1);
+  hasUnread = true;
+  await until(() => reads === 2);
+  assert.equal(pending.size, 1);
+  hasUnread = false;
+  unread.refresh();
+  await until(() => pending.size === 0);
+  assert.equal(reads, 3);
 });

@@ -131,6 +131,7 @@ function unreadScopes(state, pending) {
 function watchDesktopUnread(completions, acknowledge, {
   filename = path.join(codexHome(), STATE_FILE),
   interval = 500,
+  settleMs = 2_000,
   read = readUnreadState,
   watch = fs.watch,
 } = {}) {
@@ -138,6 +139,7 @@ function watchDesktopUnread(completions, acknowledge, {
   const name = path.basename(filename).toLowerCase();
   let watcher;
   let timer;
+  let confirmation;
   let closed = false;
   let reading = false;
   let dirty = false;
@@ -155,6 +157,7 @@ function watchDesktopUnread(completions, acknowledge, {
 
   async function update() {
     timer = undefined;
+    clearTimeout(confirmation);
     if (closed || !watcher) return;
     dirty = false;
     reading = true;
@@ -168,21 +171,40 @@ function watchDesktopUnread(completions, acknowledge, {
       const pending = completions();
       const scopes = unreadScopes(state, current);
       const confirmed = [];
+      const now = performance.now();
+      let nextConfirmation = Infinity;
       for (const id of seen.keys()) {
         if (!pending.has(id)) seen.delete(id);
       }
       for (const [id, entry] of current) {
         if (pending.get(id) !== entry) continue;
         const scope = scopes.get(id);
-        const previous = seen.get(id);
-        if (scope) seen.set(id, { scope, entry });
-        else {
+        const saved = seen.get(id);
+        const previous = saved?.entry === entry ? saved : undefined;
+        if (scope) {
+          seen.set(id, { scope, entry });
+        } else if (scope === null) {
           seen.delete(id);
-          if (scope === undefined && previous?.entry === entry
-            && Array.isArray(state[previous.scope.identity]?.[previous.scope.host])) {
+        } else if (previous?.scope) {
+          if (Array.isArray(state[previous.scope.identity]?.[previous.scope.host])) {
+            seen.delete(id);
             confirmed.push(entry);
           }
+        } else {
+          // Stop can arrive before Codex writes the unread marker. Check once
+          // more even when the desktop leaves an already-read result unchanged.
+          const due = previous?.due ?? now + settleMs;
+          if (previous && now >= due) {
+            seen.delete(id);
+            confirmed.push(entry);
+          } else {
+            seen.set(id, { entry, due });
+            nextConfirmation = Math.min(nextConfirmation, due);
+          }
         }
+      }
+      if (Number.isFinite(nextConfirmation)) {
+        confirmation = setTimeout(refresh, Math.ceil(nextConfirmation - performance.now()));
       }
       if (confirmed.length) acknowledge(confirmed);
     } catch {
@@ -203,6 +225,7 @@ function watchDesktopUnread(completions, acknowledge, {
       if (!file || file.toString().toLowerCase() === name) refresh();
     });
     watcher.on('error', () => {
+      clearTimeout(confirmation);
       watcher?.close();
       watcher = undefined;
       available = false;
@@ -218,6 +241,7 @@ function watchDesktopUnread(completions, acknowledge, {
     stop() {
       closed = true;
       clearTimeout(timer);
+      clearTimeout(confirmation);
       watcher?.close();
       watcher = undefined;
       seen.clear();
