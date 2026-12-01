@@ -276,3 +276,53 @@ test('a late unread marker remains actionable after the confirmation read', asyn
   await until(() => pending.size === 0);
   assert.equal(reads, 3);
 });
+
+test('the current SQLite state keeps a real unread reminder despite a stale JSON file', async t => {
+  const root = fixtures(t);
+  const file = path.join(root, '.codex-global-state.json');
+  const sqlite = path.join(root, '.codex-global-state.sqlite');
+  fs.writeFileSync(file, saved({ account: { host: ['legacy-only'] } }));
+  fs.writeFileSync(sqlite, '');
+
+  const pending = new Map(['read', 'unread'].map(sessionId => [sessionId, { sessionId }]));
+  const watcher = new EventEmitter();
+  watcher.close = () => {};
+  let liveIds = ['unread'];
+  let notify;
+  const unread = watchDesktopUnread(() => pending, confirmed => {
+    for (const entry of confirmed) pending.delete(entry.sessionId);
+  }, {
+    filename: file, settleMs: 50, interval: 5,
+    readSqlite(source) {
+      assert.equal(source, sqlite);
+      return JSON.stringify({ version: 1, unreadByIdentity: { account: { host: liveIds } } });
+    },
+    watch(_root, callback) {
+      notify = callback;
+      return watcher;
+    },
+  });
+  t.after(() => unread.stop());
+  await until(() => !pending.has('read'));
+  assert.deepEqual([...pending.keys()], ['unread']);
+  liveIds = [];
+  notify('change', path.basename(sqlite));
+  await until(() => pending.size === 0);
+});
+
+test('an unavailable SQLite snapshot cannot clear reminders from the older JSON file', async t => {
+  const root = fixtures(t);
+  const file = path.join(root, '.codex-global-state.json');
+  fs.writeFileSync(file, saved({ account: { host: [] } }));
+  fs.writeFileSync(path.join(root, '.codex-global-state.sqlite'), '');
+  const pending = new Map([['unread', { sessionId: 'unread' }]]);
+  const watcher = new EventEmitter();
+  watcher.close = () => {};
+  const unread = watchDesktopUnread(() => pending, () => pending.clear(), {
+    filename: file, interval: 5, settleMs: 20, watch: () => watcher,
+    readSqlite() { throw new Error('Busy'); },
+  });
+  t.after(() => unread.stop());
+  await until(() => unread.available === false);
+  assert.equal(pending.size, 1);
+});

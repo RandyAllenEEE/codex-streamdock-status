@@ -2,6 +2,7 @@
 #include <appmodel.h>
 #include <node_api.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 // Resolve Node-API from the process hosting the addon. MiraBox names
@@ -16,6 +17,7 @@
     X(napi_get_boolean) \
     X(napi_get_cb_info) \
     X(napi_get_undefined) \
+    X(napi_get_value_string_utf8) \
     X(napi_release_threadsafe_function) \
     X(napi_throw_error) \
     X(napi_typeof) \
@@ -185,6 +187,67 @@ static napi_value foreground(napi_env env, napi_callback_info info)
     return result;
 }
 
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_stmt sqlite3_stmt;
+#define SQLITE_API(X) \
+    X(int, sqlite3_open_v2, (const char *, sqlite3 **, int, const char *)) \
+    X(int, sqlite3_close, (sqlite3 *)) \
+    X(int, sqlite3_prepare_v2, (sqlite3 *, const char *, int, sqlite3_stmt **, const char **)) \
+    X(int, sqlite3_step, (sqlite3_stmt *)) \
+    X(const unsigned char *, sqlite3_column_text, (sqlite3_stmt *, int)) \
+    X(int, sqlite3_column_bytes, (sqlite3_stmt *, int)) \
+    X(int, sqlite3_finalize, (sqlite3_stmt *))
+
+static napi_value read_unread_state(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1, length = 0;
+    napi_value arg;
+    if (host_napi_get_cb_info(env, info, &argc, &arg, NULL, NULL) != napi_ok || argc != 1 ||
+        host_napi_get_value_string_utf8(env, arg, NULL, 0, &length) != napi_ok ||
+        length == 0 || length > 131068) {
+        return fail(env, "Expected a SQLite filename.");
+    }
+    char *filename = malloc(length + 1);
+    if (!filename) return fail(env, "Unable to allocate a SQLite filename.");
+    if (host_napi_get_value_string_utf8(env, arg, filename, length + 1, NULL) != napi_ok ||
+        strlen(filename) != length) {
+        free(filename);
+        return fail(env, "Invalid SQLite filename.");
+    }
+
+    HMODULE library = LoadLibraryExW(L"winsqlite3.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    napi_value result = NULL;
+    enum { SQLITE_OK = 0, SQLITE_OPEN_READONLY = 1, SQLITE_ROW = 100 };
+    const char *sql = "SELECT value FROM settings WHERE scope = 'global' "
+        "AND key = 'electron-thread-read-state-v1' AND length(CAST(value AS BLOB)) <= 2097152";
+#define DECLARE_SQLITE(out, name, args) out (__cdecl *name) args = NULL;
+    SQLITE_API(DECLARE_SQLITE)
+#undef DECLARE_SQLITE
+    if (!library) goto done;
+#define LOAD_SQLITE(out, name, args) name = (__typeof__(name))GetProcAddress(library, #name); if (!name) goto done;
+    SQLITE_API(LOAD_SQLITE)
+#undef LOAD_SQLITE
+    // The default zero busy timeout leaves write contention to the JS retry.
+    if (sqlite3_open_v2(filename, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) != SQLITE_OK ||
+        sqlite3_step(stmt) != SQLITE_ROW) goto done;
+    const unsigned char *value = sqlite3_column_text(stmt, 0);
+    int bytes = sqlite3_column_bytes(stmt, 0);
+    if (value && bytes > 0 &&
+        host_napi_create_string_utf8(env, (const char *)value, (size_t)bytes, &result) != napi_ok) {
+        result = NULL;
+    }
+
+done:
+    if (stmt) sqlite3_finalize(stmt);
+    if (db) sqlite3_close(db);
+    if (library) FreeLibrary(library);
+    free(filename);
+    return result ? result : fail(env, "SQLite unread state unavailable.");
+}
+
 NAPI_MODULE_INIT()
 {
     HMODULE host = GetModuleHandleW(NULL);
@@ -201,6 +264,7 @@ NAPI_MODULE_INIT()
         { .utf8name = "start", .method = start, .data = watch },
         { .utf8name = "stop", .method = stop, .data = watch },
         { .utf8name = "isCodexForeground", .method = foreground },
+        { .utf8name = "readUnreadState", .method = read_unread_state },
     };
     if (host_napi_define_properties(env, exports, ARRAYSIZE(properties), properties) != napi_ok) {
         host_napi_remove_env_cleanup_hook(env, free, watch);

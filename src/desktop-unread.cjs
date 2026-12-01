@@ -6,6 +6,7 @@ const { performance } = require('node:perf_hooks');
 const { codexHome } = require('./codex-home.cjs');
 
 const STATE_FILE = '.codex-global-state.json';
+const SQLITE_FILE = '.codex-global-state.sqlite';
 const READ_STATE = 'electron-thread-read-state-v1';
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -83,7 +84,11 @@ function extractUnreadState(bytes) {
   if (!section || whitespace(bytes, at + 1) !== bytes.length) {
     throw new Error('Unread state unavailable');
   }
-  const state = JSON.parse(section.toString('utf8'));
+  return parseUnreadState(section.toString('utf8'));
+}
+
+function parseUnreadState(json) {
+  const state = JSON.parse(json);
   if (state?.version !== 1 || !isObject(state.unreadByIdentity)) {
     throw new Error('Unsupported unread state');
   }
@@ -113,6 +118,19 @@ async function readUnreadState(filename) {
   }
 }
 
+async function readDesktopUnreadState(filename, readSqlite) {
+  const database = path.join(path.dirname(filename), SQLITE_FILE);
+  try {
+    await fs.promises.stat(database);
+  } catch (error) {
+    if (error.code === 'ENOENT') return readUnreadState(filename);
+    throw error;
+  }
+  // Once the database exists, failures must never look like an empty or stale
+  // unread snapshot from the old JSON file.
+  return parseUnreadState(readSqlite(database));
+}
+
 function unreadScopes(state, pending) {
   const scopes = new Map();
   for (const [identity, hosts] of Object.entries(state)) {
@@ -132,11 +150,15 @@ function watchDesktopUnread(completions, acknowledge, {
   filename = path.join(codexHome(), STATE_FILE),
   interval = 500,
   settleMs = 2_000,
-  read = readUnreadState,
+  readSqlite,
+  read = readSqlite ? file => readDesktopUnreadState(file, readSqlite) : readUnreadState,
   watch = fs.watch,
 } = {}) {
   const seen = new Map();
-  const name = path.basename(filename).toLowerCase();
+  const files = new Set([path.basename(filename).toLowerCase()]);
+  if (readSqlite) {
+    for (const suffix of ['', '-journal', '-wal']) files.add(SQLITE_FILE + suffix);
+  }
   let watcher;
   let timer;
   let confirmation;
@@ -222,7 +244,7 @@ function watchDesktopUnread(completions, acknowledge, {
 
   try {
     watcher = watch(path.dirname(filename), (_event, file) => {
-      if (!file || file.toString().toLowerCase() === name) refresh();
+      if (!file || files.has(file.toString().toLowerCase())) refresh();
     });
     watcher.on('error', () => {
       clearTimeout(confirmation);

@@ -66,6 +66,8 @@ test('the packaged receiver rotates its endpoint and the bundled sender updates 
       "const assert = require('node:assert/strict');",
       'const foreground = require(process.argv[1]);',
       "assert.equal(typeof foreground.isCodexForeground(), 'boolean');",
+      "assert.throws(() => foreground.readUnreadState(process.argv[1] + '.missing.sqlite'), /unavailable/);",
+      "assert.equal(require('node:fs').existsSync(process.argv[1] + '.missing.sqlite'), false);",
       'assert.throws(() => foreground.start(null), /callback/);',
       'for (let i = 0; i < 3; i++) { foreground.start(() => {}); foreground.stop(); }',
       'foreground.start(() => {});',

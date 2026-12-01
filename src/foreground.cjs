@@ -3,13 +3,21 @@
 const { createRequire } = require('node:module');
 const { join } = require('node:path');
 
+function loadNative() {
+  return createRequire(__filename)(join(__dirname, 'foreground.node'));
+}
+
+function readUnreadStateRow(filename) {
+  return loadNative().readUnreadState(filename);
+}
+
 function foregroundEvents() {
   let native;
   return {
     watch(callback) {
       if (native === null) return null;
       try {
-        native ??= createRequire(__filename)(join(__dirname, 'foreground.node'));
+        native ??= loadNative();
         native.start(callback);
         return () => native.stop();
       } catch {
@@ -24,4 +32,4 @@ function foregroundEvents() {
   };
 }
 
-module.exports = { foregroundEvents };
+module.exports = { foregroundEvents, readUnreadStateRow };
