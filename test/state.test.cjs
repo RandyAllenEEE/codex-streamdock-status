@@ -96,6 +96,22 @@ test('a new model request replaces an old wait when the turn start was missed', 
   }
 });
 
+test('a new model request recovers after a missed stop and prompt', () => {
+  const r = rig();
+  r.send('start', 'a', 'old');
+  r.send('modelStart', 'a', 'old');
+  r.send('start', 'b');
+
+  assert.equal(r.send('modelStart', 'a', 'new'), true);
+  assert.equal(r.send('stop', 'a', 'old'), false);
+  assert.equal(r.view().running, 2);
+  r.send('modelCompleted', 'a', 'new');
+  assert.equal(r.send('stop', 'a', 'new'), true);
+  assert.equal(r.view().state, 'completed');
+  assert.equal(r.view().running, 1);
+  assert.equal(r.view().unviewed, 1);
+});
+
 test('normal completions are retained per chat until acknowledged, with approval priority', () => {
   const r = rig();
   r.send('start', 'b');

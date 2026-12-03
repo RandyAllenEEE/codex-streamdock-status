@@ -128,10 +128,10 @@ class SessionMonitor {
       if (event.turnId && session.turnId) {
         if (sameTurn && stopped
           && (event.kind !== 'interrupt' || session.phase === 'closed')) return false;
-        if (!sameTurn && event.kind !== 'start') {
-          // A new model request can arrive even if the turn-start hook was lost.
-          const resumesWork = event.kind === 'modelStart' && (stopped || waitingSince(session) !== Infinity);
-          if (terminal.has(event.kind) || (!resumesWork && session.phase !== 'closed')) return false;
+        // A new model request can arrive even if the prompt or previous stop was lost.
+        if (!sameTurn && event.kind !== 'start' && event.kind !== 'modelStart'
+          && (terminal.has(event.kind) || session.phase !== 'closed')) {
+          return false;
         }
       }
     } else {

@@ -4,15 +4,16 @@ const { join } = require('node:path');
 const { connectDock, dockArguments } = require('./streamdock.cjs');
 const { prepareNavigation } = require('./navigate.cjs');
 const { foregroundEvents, readUnreadStateRow } = require('./foreground.cjs');
-const { watchDesktopUnread } = require('./desktop-unread.cjs');
+const { createDesktopUnreadReader, watchDesktopUnread } = require('./desktop-unread.cjs');
 const { createPlanReader } = require('./plan.cjs');
 const { listenForEvents } = require('./pipe.cjs');
 
 function start() {
+  const readUnread = createDesktopUnreadReader(readUnreadStateRow);
   const dock = connectDock(dockArguments(process.argv.slice(2)), {
     foreground: foregroundEvents(),
     watchUnread: (completions, acknowledge) =>
-      watchDesktopUnread(completions, acknowledge, { readSqlite: readUnreadStateRow }),
+      watchDesktopUnread(completions, acknowledge, { read: readUnread }),
     planReader: createPlanReader(),
     onClose() {
       pipe.close();

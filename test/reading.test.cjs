@@ -8,7 +8,8 @@ const { tmpdir } = require('node:os');
 const { EventEmitter } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createPlanReader, inspectPlanTail, readPlanTail, TAIL_BYTES } = require('../src/plan.cjs');
-const { extractUnreadState, readUnreadState, watchDesktopUnread } = require('../src/desktop-unread.cjs');
+const { createDesktopUnreadReader, extractUnreadState, readUnreadState, watchDesktopUnread } =
+  require('../src/desktop-unread.cjs');
 const { ACTION, createDockController } = require('../src/streamdock.cjs');
 const { linesFor } = require('../src/draw.cjs');
 const { SessionMonitor } = require('../src/state.cjs');
@@ -293,10 +294,10 @@ test('the current SQLite state keeps a real unread reminder despite a stale JSON
     for (const entry of confirmed) pending.delete(entry.sessionId);
   }, {
     filename: file, settleMs: 50, interval: 5,
-    readSqlite(source) {
+    read: createDesktopUnreadReader(source => {
       assert.equal(source, sqlite);
       return JSON.stringify({ version: 1, unreadByIdentity: { account: { host: liveIds } } });
-    },
+    }),
     watch(_root, callback) {
       notify = callback;
       return watcher;
@@ -320,9 +321,50 @@ test('an unavailable SQLite snapshot cannot clear reminders from the older JSON 
   watcher.close = () => {};
   const unread = watchDesktopUnread(() => pending, () => pending.clear(), {
     filename: file, interval: 5, settleMs: 20, watch: () => watcher,
-    readSqlite() { throw new Error('Busy'); },
+    read: createDesktopUnreadReader(() => { throw new Error('Busy'); }),
   });
   t.after(() => unread.stop());
   await until(() => unread.available === false);
+  assert.equal(pending.size, 1);
+});
+
+test('a vanished SQLite file preserves unread reminders until the database returns', async t => {
+  const root = fixtures(t);
+  const file = path.join(root, '.codex-global-state.json');
+  const sqlite = path.join(root, '.codex-global-state.sqlite');
+  fs.writeFileSync(file, saved({ account: { host: [] } }));
+  fs.writeFileSync(sqlite, '');
+
+  const pending = new Map([['unread', { sessionId: 'unread' }]]);
+  const watcher = new EventEmitter();
+  watcher.close = () => {};
+  let notify;
+  const read = createDesktopUnreadReader(source => {
+    fs.statSync(source);
+    return JSON.stringify({ version: 1, unreadByIdentity: { account: { host: ['unread'] } } });
+  });
+  const startWatching = () => watchDesktopUnread(() => pending, () => pending.clear(), {
+    filename: file, interval: 5, settleMs: 20, read,
+    watch(_root, callback) {
+      notify = callback;
+      return watcher;
+    },
+  });
+  let unread = startWatching();
+  t.after(() => unread.stop());
+  await until(() => unread.available === true);
+  fs.unlinkSync(sqlite);
+  notify('rename', path.basename(sqlite));
+  await until(() => unread.available === false || pending.size === 0);
+  assert.equal(pending.size, 1);
+
+  unread.stop();
+  unread = startWatching();
+  await until(() => unread.available === false);
+  assert.equal(pending.size, 1);
+
+  fs.writeFileSync(sqlite, '');
+  notify('rename', path.basename(sqlite));
+  await until(() => unread.available === true);
   assert.equal(pending.size, 1);
 });

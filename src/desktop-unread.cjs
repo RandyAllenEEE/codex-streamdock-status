@@ -118,17 +118,22 @@ async function readUnreadState(filename) {
   }
 }
 
-async function readDesktopUnreadState(filename, readSqlite) {
-  const database = path.join(path.dirname(filename), SQLITE_FILE);
-  try {
-    await fs.promises.stat(database);
-  } catch (error) {
-    if (error.code === 'ENOENT') return readUnreadState(filename);
-    throw error;
-  }
-  // Once the database exists, failures must never look like an empty or stale
-  // unread snapshot from the old JSON file.
-  return parseUnreadState(readSqlite(database));
+function createDesktopUnreadReader(readSqlite) {
+  let sawDatabase = false;
+  return async filename => {
+    const database = path.join(path.dirname(filename), SQLITE_FILE);
+    if (!sawDatabase) {
+      try {
+        await fs.promises.stat(database);
+      } catch (error) {
+        if (error.code === 'ENOENT') return readUnreadState(filename);
+        throw error;
+      }
+      // Keep the selected source when the database is briefly replaced.
+      sawDatabase = true;
+    }
+    return parseUnreadState(readSqlite(database));
+  };
 }
 
 function unreadScopes(state, pending) {
@@ -150,15 +155,13 @@ function watchDesktopUnread(completions, acknowledge, {
   filename = path.join(codexHome(), STATE_FILE),
   interval = 500,
   settleMs = 2_000,
-  readSqlite,
-  read = readSqlite ? file => readDesktopUnreadState(file, readSqlite) : readUnreadState,
+  read = readUnreadState,
   watch = fs.watch,
 } = {}) {
   const seen = new Map();
-  const files = new Set([path.basename(filename).toLowerCase()]);
-  if (readSqlite) {
-    for (const suffix of ['', '-journal', '-wal']) files.add(SQLITE_FILE + suffix);
-  }
+  const files = new Set([
+    path.basename(filename).toLowerCase(), SQLITE_FILE, SQLITE_FILE + '-journal', SQLITE_FILE + '-wal',
+  ]);
   let watcher;
   let timer;
   let confirmation;
@@ -271,4 +274,4 @@ function watchDesktopUnread(completions, acknowledge, {
   };
 }
 
-module.exports = { extractUnreadState, readUnreadState, watchDesktopUnread };
+module.exports = { createDesktopUnreadReader, extractUnreadState, readUnreadState, watchDesktopUnread };
