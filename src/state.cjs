@@ -8,6 +8,7 @@ const MAX_SESSIONS = 128;
 const MAX_OLD_TURNS = 16;
 const MAX_QUESTIONS = 32;
 const terminal = new Set(['stop', 'interrupt', 'end']);
+const turnProgress = new Set(['start', 'modelStart', 'modelCompleted', 'modelFailed']);
 
 function newSession(at) {
   return {
@@ -128,8 +129,8 @@ class SessionMonitor {
       if (event.turnId && session.turnId) {
         if (sameTurn && stopped
           && (event.kind !== 'interrupt' || session.phase === 'closed')) return false;
-        // A new model request can arrive even if the prompt or previous stop was lost.
-        if (!sameTurn && event.kind !== 'start' && event.kind !== 'modelStart'
+        // Model progress can identify a new turn even if earlier hooks were lost.
+        if (!sameTurn && !turnProgress.has(event.kind)
           && (terminal.has(event.kind) || session.phase !== 'closed')) {
           return false;
         }

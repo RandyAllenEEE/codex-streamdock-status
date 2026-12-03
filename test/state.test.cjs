@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { hookEvent } = require('../src/events.cjs');
+const { linesFor } = require('../src/draw.cjs');
 const { SessionMonitor, FAIL_AFTER_MS, SESSION_TTL_MS, MAX_SESSIONS } = require('../src/state.cjs');
 
 function rig(options = {}) {
@@ -110,6 +111,50 @@ test('a new model request recovers after a missed stop and prompt', () => {
   assert.equal(r.view().state, 'completed');
   assert.equal(r.view().running, 1);
   assert.equal(r.view().unviewed, 1);
+});
+
+test('model success recovers a new turn with no prompt or model start', () => {
+  const r = rig();
+  r.send('start', 'b');
+  r.send('start', 'c');
+  r.send('start', 'a', 'old');
+  r.send('approval', 'a', 'old');
+  assert.deepEqual(linesFor(r.view()), ['1/2']);
+
+  assert.equal(r.send('modelCompleted', 'a', 'new'), true);
+  assert.equal(r.send('stop', 'a', 'old'), false);
+  assert.equal(r.view().state, 'running');
+  assert.equal(r.view().running, 3);
+  assert.equal(r.view().unviewed, 0);
+
+  assert.equal(r.send('stop', 'a', 'new'), true);
+  assert.equal(r.view().state, 'completed');
+  assert.deepEqual(linesFor(r.view()), ['1/2']);
+  assert.equal(r.send('modelCompleted', 'a', 'new'), false);
+  assert.equal(r.view().unviewed, 1);
+});
+
+test('model failure recovers a new turn and keeps the failure debounce', () => {
+  const r = rig();
+  r.send('start', 'b');
+  r.send('start', 'c');
+  r.send('start', 'a', 'old');
+  r.send('approval', 'a', 'old');
+
+  assert.equal(r.send('modelFailed', 'a', 'new'), true);
+  assert.equal(r.send('stop', 'a', 'old'), false);
+  r.advance(FAIL_AFTER_MS - 2);
+  assert.equal(r.view().state, 'running');
+  assert.equal(r.view().running, 3);
+
+  r.advance(1);
+  assert.equal(r.view().state, 'error');
+  assert.deepEqual(linesFor(r.view()), ['1/2']);
+  assert.equal(r.view().unviewed, 0);
+
+  assert.equal(r.send('modelStart', 'a', 'new'), true);
+  assert.equal(r.view().state, 'running');
+  assert.equal(r.view().running, 3);
 });
 
 test('normal completions are retained per chat until acknowledged, with approval priority', () => {
