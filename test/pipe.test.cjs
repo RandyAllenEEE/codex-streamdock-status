@@ -8,6 +8,7 @@ const { mkdtempSync, writeFileSync, readdirSync, rmSync, rmdirSync } = require('
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { spawn } = require('node:child_process');
+const { createServer } = require('node:net');
 const { eventServer, sendEvent, pipeAddress } = require('../src/pipe.cjs');
 
 function runHook(args, input) {
@@ -67,4 +68,37 @@ test('Windows Hook strips private fields and leaves no runtime files with or wit
       assert.deepEqual(await runHook(args, payload), { code: 0, stdout: '{}\n' });
     }
     assert.deepEqual(readdirSync(folder), ['endpoint.json']);
+  });
+
+test('Windows Hook retries once on a newly published pipe after the old receiver closes',
+  { skip: process.platform !== 'win32' }, async t => {
+    const folder = mkdtempSync(join(tmpdir(), 'codex-status-rotation-'));
+    const filename = join(folder, 'endpoint.json');
+    const previous = { token: randomBytes(32).toString('hex') };
+    const next = { token: randomBytes(32).toString('hex') };
+    writeFileSync(filename, JSON.stringify(previous));
+
+    const received = [];
+    const receiver = eventServer(next, event => received.push(event));
+    const old = createServer(socket => {
+      socket.once('data', () => {
+        writeFileSync(filename, JSON.stringify(next));
+        socket.end();
+      });
+    });
+    t.after(() => {
+      receiver.close();
+      old.close();
+      rmSync(filename, { force: true });
+      rmdirSync(folder);
+    });
+    receiver.server.listen(pipeAddress(next));
+    old.listen(pipeAddress(previous));
+    await Promise.all([once(receiver.server, 'listening'), once(old, 'listening')]);
+
+    const args = [join(__dirname, '..', 'src', 'hook.cjs'), filename];
+    const payload = JSON.stringify({ hook_event_name: 'Stop', session_id: 'session', turn_id: 'turn' });
+    assert.deepEqual(await runHook(args, payload), { code: 0, stdout: '{}\n' });
+    assert.equal(received.length, 1);
+    assert.equal(received[0].kind, 'stop');
   });

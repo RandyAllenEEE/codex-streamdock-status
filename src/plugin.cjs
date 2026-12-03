@@ -12,8 +12,8 @@ function start() {
   const readUnread = createDesktopUnreadReader(readUnreadStateRow);
   const dock = connectDock(dockArguments(process.argv.slice(2)), {
     foreground: foregroundEvents(),
-    watchUnread: (completions, acknowledge) =>
-      watchDesktopUnread(completions, acknowledge, { read: readUnread }),
+    watchUnread: (completions, acknowledge, onSnapshot) =>
+      watchDesktopUnread(completions, acknowledge, { read: readUnread, onSnapshot }),
     planReader: createPlanReader(),
     onClose() {
       pipe.close();

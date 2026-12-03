@@ -23,8 +23,15 @@ async function main() {
   try {
     const input = await readHook(process.stdin);
     const event = hookEvent(input, at);
-    const endpoint = event && loadEndpoint(process.argv[2] || join(__dirname, 'endpoint.json'));
-    if (endpoint) await sendEvent(endpoint, event);
+    if (!event) return;
+    const filename = process.argv[2] || join(__dirname, 'endpoint.json');
+    const endpoint = loadEndpoint(filename);
+    if (endpoint && !(await sendEvent(endpoint, event))) {
+      const replacement = loadEndpoint(filename);
+      if (replacement && replacement.token !== endpoint.token) {
+        await sendEvent(replacement, event);
+      }
+    }
   } catch {
     // A display integration cannot veto a Codex operation.
   } finally {

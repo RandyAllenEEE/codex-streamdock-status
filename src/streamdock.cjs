@@ -28,6 +28,7 @@ function createDockController(send, { monitor = new SessionMonitor(),
   let lastPressAt = -Infinity;
   let navigating = false;
   let watch;
+  let hasDesktopSnapshot = false;
 
   function stopWatching() {
     const previous = watch;
@@ -48,12 +49,12 @@ function createDockController(send, { monitor = new SessionMonitor(),
           if (monitor.acknowledge(entry)) changed = true;
         }
         if (changed) refresh();
-      });
+      }, () => { hasDesktopSnapshot = true; });
       current.stop = foreground?.watch(() => {
         if (watch !== current) return;
         const ignore = monitor.clock() < current.ignoreUntil;
         current.ignoreUntil = -Infinity;
-        if (current.desktop && current.desktop.available !== false) {
+        if (current.desktop && (hasDesktopSnapshot || current.desktop.available !== false)) {
           current.desktop.refresh();
         } else if (!ignore && monitor.acknowledge()) {
           refresh();

@@ -157,6 +157,7 @@ function watchDesktopUnread(completions, acknowledge, {
   settleMs = 2_000,
   read = readUnreadState,
   watch = fs.watch,
+  onSnapshot,
 } = {}) {
   const seen = new Map();
   const files = new Set([
@@ -192,6 +193,7 @@ function watchDesktopUnread(completions, acknowledge, {
       const state = await read(filename);
       if (closed || !watcher) return;
       retry = false;
+      if (available !== true) onSnapshot?.();
       available = true;
       const pending = completions();
       const scopes = unreadScopes(state, current);

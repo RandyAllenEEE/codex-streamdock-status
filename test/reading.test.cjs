@@ -368,3 +368,72 @@ test('a vanished SQLite file preserves unread reminders until the database retur
   await until(() => unread.available === true);
   assert.equal(pending.size, 1);
 });
+
+test('foreground changes preserve unread after a healthy desktop reader becomes unavailable', async t => {
+  const monitor = new SessionMonitor();
+  let foregroundEntered;
+  let desktop;
+  let dbBusy = false;
+  let unreadIds = ['finished'];
+  const dock = createDockController(() => true, {
+    monitor, draw: () => Buffer.alloc(0),
+    foreground: {
+      watch(entered) { foregroundEntered = entered; return () => {}; },
+    },
+    watchUnread(completions, acknowledge, onSnapshot) {
+      const watcher = new EventEmitter();
+      watcher.close = () => {};
+      desktop = watchDesktopUnread(completions, acknowledge, {
+        interval: 5, watch: () => watcher, onSnapshot,
+        read() {
+          if (dbBusy) throw new Error('Busy');
+          return { account: { host: unreadIds } };
+        },
+      });
+      return desktop;
+    },
+  });
+  t.after(() => dock.close());
+  const key = { action: ACTION, context: 'private-fixture' };
+  dock.action({ ...key, event: 'willAppear' });
+  let at = Date.now();
+  for (const kind of ['modelStart', 'modelCompleted', 'stop']) {
+    dock.event({ kind, sessionId: 'finished', turnId: 'turn', at: ++at });
+  }
+  await until(() => desktop.available === true);
+
+  // The watcher can be replaced when the N3 profile or visible page changes.
+  dbBusy = true;
+  dock.action({ ...key, event: 'willDisappear' });
+  dock.action({ ...key, event: 'willAppear' });
+  await until(() => desktop.available === false);
+  foregroundEntered();
+  assert.equal(monitor.view().unviewed, 1);
+
+  dbBusy = false;
+  foregroundEntered();
+  await until(() => desktop.available === true);
+  assert.equal(monitor.view().unviewed, 1);
+  unreadIds = [];
+  desktop.refresh();
+  await until(() => monitor.view().unviewed === 0);
+});
+
+test('foreground acknowledgement is available when desktop unread state never worked', t => {
+  const monitor = new SessionMonitor();
+  let foregroundEntered;
+  const dock = createDockController(() => true, {
+    monitor, draw: () => Buffer.alloc(0),
+    foreground: { watch(entered) { foregroundEntered = entered; return () => {}; } },
+    watchUnread: () => ({ available: false, stop() {} }),
+  });
+  t.after(() => dock.close());
+  dock.action({ action: ACTION, context: 'private-fixture', event: 'willAppear' });
+  let at = Date.now();
+  for (const kind of ['modelStart', 'modelCompleted', 'stop']) {
+    dock.event({ kind, sessionId: 'finished', turnId: 'turn', at: ++at });
+  }
+  assert.equal(monitor.view().unviewed, 1);
+  foregroundEntered();
+  assert.equal(monitor.view().unviewed, 0);
+});
