@@ -81,6 +81,21 @@ test('late, duplicate and retired turn events cannot resurrect or close another 
   assert.equal(r.view().state, 'running');
 });
 
+test('a new model request replaces an old wait when the turn start was missed', () => {
+  for (const waiting of ['approval', 'questionStart']) {
+    const r = rig();
+    for (const id of ['a', 'b', 'c']) r.send('start', id);
+    assert.equal(r.monitor.accept({ kind: waiting, sessionId: 'a', turnId: 't1',
+      ...(waiting === 'questionStart' && { toolUseId: 'call1' }), at: r.monitor.clock() + 1 }), true);
+    r.advance(1);
+    assert.equal(r.view().waiting, 1);
+    assert.equal(r.send('modelStart', 'a', 't2'), true);
+    assert.equal(r.send('approval', 'a', 't1'), false);
+    assert.equal(r.view().state, 'running');
+    assert.equal(r.view().running, 3);
+  }
+});
+
 test('normal completions are retained per chat until acknowledged, with approval priority', () => {
   const r = rig();
   r.send('start', 'b');

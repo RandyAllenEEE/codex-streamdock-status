@@ -129,8 +129,9 @@ class SessionMonitor {
         if (sameTurn && stopped
           && (event.kind !== 'interrupt' || session.phase === 'closed')) return false;
         if (!sameTurn && event.kind !== 'start') {
-          const resumesPlan = stopped && event.kind === 'modelStart';
-          if (terminal.has(event.kind) || (!resumesPlan && session.phase !== 'closed')) return false;
+          // A new model request can arrive even if the turn-start hook was lost.
+          const resumesWork = event.kind === 'modelStart' && (stopped || waitingSince(session) !== Infinity);
+          if (terminal.has(event.kind) || (!resumesWork && session.phase !== 'closed')) return false;
         }
       }
     } else {
